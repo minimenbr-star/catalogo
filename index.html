@@ -78,6 +78,8 @@
     let pdfDoc = null;
     let currentPage = 1;
     let userZoom = 1.0;
+    let isZooming = false;
+    let pageAspectRatio = 1.414;
     const MIN_ZOOM = 0.6;
     const MAX_ZOOM = 3.5;
 
@@ -115,8 +117,14 @@
         });
 
         pdfDoc = await loadingTask.promise;
+
+        // Detecta a proporção real da página 1 antes de criar os blocos
+        const firstPage = await pdfDoc.getPage(1);
+        const vp1 = firstPage.getViewport({ scale: 1 });
+        pageAspectRatio = vp1.height / vp1.width;
+
         status.textContent = '1 / ' + pdfDoc.numPages;
-        buildPlaceholders(1);
+        buildPlaceholders();
       } catch (err) {
         console.error(err);
         status.textContent = 'Erro';
@@ -124,13 +132,8 @@
       }
     }
 
-    let observer = null;
-
-    function buildPlaceholders(targetPageToKeep) {
-      const pageToStay = targetPageToKeep || currentPage || 1;
+    function buildPlaceholders() {
       container.innerHTML = '';
-      if (observer) observer.disconnect();
-
       const baseWidth = getBaseWidth();
       zoomLabel.textContent = Math.round(userZoom * 100) + '%';
 
@@ -140,28 +143,20 @@
         wrapper.id = 'page-' + num;
         wrapper.dataset.page = num;
         wrapper.style.width = baseWidth + 'px';
-        wrapper.style.height = Math.round(baseWidth * 1.414) + 'px';
+        wrapper.style.height = Math.round(baseWidth * pageAspectRatio) + 'px';
         container.appendChild(wrapper);
       }
 
-      const targetEl = document.getElementById('page-' + pageToStay);
-      if (targetEl) {
-        scrollArea.scrollTop = targetEl.offsetTop - 12;
-        if (userZoom > 1) {
-          scrollArea.scrollLeft = Math.max(0, (container.scrollWidth - scrollArea.clientWidth) / 2);
-        } else {
-          scrollArea.scrollLeft = 0;
-        }
-      }
-
-      observer = new IntersectionObserver((entries) => {
+      const observer = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
           const pageNum = parseInt(entry.target.dataset.page);
           if (entry.isIntersecting) {
-            currentPage = pageNum;
-            status.textContent = currentPage + ' / ' + pdfDoc.numPages;
+            if (!isZooming) {
+              currentPage = pageNum;
+              status.textContent = currentPage + ' / ' + pdfDoc.numPages;
+            }
             renderPage(pageNum, entry.target);
-          } else {
+          } else if (!isZooming) {
             entry.target.innerHTML = '';
             entry.target.dataset.rendered = '';
           }
@@ -179,14 +174,15 @@
         const page = await pdfDoc.getPage(num);
         const displayWidth = getBaseWidth();
         const unscaledViewport = page.getViewport({ scale: 1 });
+        const ratio = unscaledViewport.height / unscaledViewport.width;
         
         const targetInternalWidth = 2400;
         const renderScale = targetInternalWidth / unscaledViewport.width;
         const renderViewport = page.getViewport({ scale: renderScale });
 
-        const displayHeight = Math.round(displayWidth * (unscaledViewport.height / unscaledViewport.width));
+        wrapper.dataset.ratio = ratio;
         wrapper.style.width = displayWidth + 'px';
-        wrapper.style.height = displayHeight + 'px';
+        wrapper.style.height = Math.round(displayWidth * ratio) + 'px';
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d', { alpha: false });
@@ -200,49 +196,95 @@
           intent: 'display'
         }).promise;
 
-        const annotations = await page.getAnnotations();
-        if (annotations.length > 0) {
-          const displayViewport = page.getViewport({ scale: displayWidth / unscaledViewport.width });
-          const annLayer = document.createElement('div');
-          annLayer.className = 'annotationLayer';
-          wrapper.appendChild(annLayer);
-
-          for (const ann of annotations) {
-            if (ann.subtype === 'Link' && ann.dest) {
-              const rect = displayViewport.convertToViewportRectangle(ann.rect);
-              const sec = document.createElement('section');
-              sec.style.left = Math.min(rect[0], rect[2]) + 'px';
-              sec.style.top = Math.min(rect[1], rect[3]) + 'px';
-              sec.style.width = Math.abs(rect[2] - rect[0]) + 'px';
-              sec.style.height = Math.abs(rect[3] - rect[1]) + 'px';
-
-              const a = document.createElement('a');
-              a.onclick = async (e) => {
-                e.preventDefault();
-                let dest = ann.dest;
-                if (typeof dest === 'string') dest = await pdfDoc.getDestination(dest);
-                if (Array.isArray(dest)) {
-                  const pageIndex = await pdfDoc.getPageIndex(dest[0]);
-                  goToPage(pageIndex + 1);
-                }
-              };
-              sec.appendChild(a);
-              annLayer.appendChild(sec);
-            }
-          }
-        }
+        await renderAnnotations(page, wrapper, displayWidth);
       } catch (e) {
         wrapper.dataset.rendered = '';
       }
     }
 
+    async function renderAnnotations(page, wrapper, displayWidth) {
+      const existingLayer = wrapper.querySelector('.annotationLayer');
+      if (existingLayer) existingLayer.remove();
+
+      const annotations = await page.getAnnotations();
+      if (annotations.length === 0) return;
+
+      const unscaledViewport = page.getViewport({ scale: 1 });
+      const displayViewport = page.getViewport({ scale: displayWidth / unscaledViewport.width });
+      const annLayer = document.createElement('div');
+      annLayer.className = 'annotationLayer';
+      wrapper.appendChild(annLayer);
+
+      for (const ann of annotations) {
+        if (ann.subtype === 'Link' && ann.dest) {
+          const rect = displayViewport.convertToViewportRectangle(ann.rect);
+          const sec = document.createElement('section');
+          sec.style.left = Math.min(rect[0], rect[2]) + 'px';
+          sec.style.top = Math.min(rect[1], rect[3]) + 'px';
+          sec.style.width = Math.abs(rect[2] - rect[0]) + 'px';
+          sec.style.height = Math.abs(rect[3] - rect[1]) + 'px';
+
+          const a = document.createElement('a');
+          a.onclick = async (e) => {
+            e.preventDefault();
+            let dest = ann.dest;
+            if (typeof dest === 'string') dest = await pdfDoc.getDestination(dest);
+            if (Array.isArray(dest)) {
+              const pageIndex = await pdfDoc.getPageIndex(dest[0]);
+              goToPage(pageIndex + 1);
+            }
+          };
+          sec.appendChild(a);
+          annLayer.appendChild(sec);
+        }
+      }
+    }
+
+    let zoomTimer = null;
+
     function applyZoom(newZoom) {
       if (!pdfDoc) return;
       const clamped = Math.min(Math.max(newZoom, MIN_ZOOM), MAX_ZOOM);
-      if (Math.abs(clamped - userZoom) < 0.02) return;
-      const pageBeforeZoom = currentPage;
+      if (Math.abs(clamped - userZoom) < 0.01) return;
+
+      isZooming = true;
+      const pageEl = document.getElementById('page-' + currentPage);
+      // Calcula a posição relativa dentro da página atual antes de alterar o tamanho
+      const offsetWithinPage = pageEl ? (scrollArea.scrollTop - pageEl.offsetTop) : 0;
+      const relativeOffsetRatio = pageEl && pageEl.offsetHeight ? (offsetWithinPage / pageEl.offsetHeight) : 0;
+
       userZoom = clamped;
-      buildPlaceholders(pageBeforeZoom);
+      const newWidth = getBaseWidth();
+      zoomLabel.textContent = Math.round(userZoom * 100) + '%';
+
+      // Redimensiona os blocos existentes sem destruir o DOM nem perder a página
+      document.querySelectorAll('.page-wrapper').forEach(wrapper => {
+        const ratio = parseFloat(wrapper.dataset.ratio) || pageAspectRatio;
+        wrapper.style.width = newWidth + 'px';
+        wrapper.style.height = Math.round(newWidth * ratio) + 'px';
+      });
+
+      // Reposiciona exatamente no mesmo ponto da página em que o usuário estava
+      if (pageEl) {
+        scrollArea.scrollTop = pageEl.offsetTop + (pageEl.offsetHeight * relativeOffsetRatio);
+        if (userZoom > 1) {
+          scrollArea.scrollLeft = Math.max(0, (container.scrollWidth - scrollArea.clientWidth) / 2);
+        } else {
+          scrollArea.scrollLeft = 0;
+        }
+      }
+
+      // Atualiza os links clicáveis após o usuário parar de mexer no zoom
+      clearTimeout(zoomTimer);
+      zoomTimer = setTimeout(async () => {
+        const renderedWrappers = document.querySelectorAll('.page-wrapper[data-rendered="true"]');
+        for (const w of renderedWrappers) {
+          const pNum = parseInt(w.dataset.page);
+          const p = await pdfDoc.getPage(pNum);
+          await renderAnnotations(p, w, newWidth);
+        }
+        isZooming = false;
+      }, 250);
     }
 
     function goToPage(num) {
@@ -257,14 +299,15 @@
 
     document.getElementById('prev').onclick = () => goToPage(currentPage - 1);
     document.getElementById('next').onclick = () => goToPage(currentPage + 1);
-    document.getElementById('zoomIn').onclick = () => applyZoom(userZoom + 0.3);
-    document.getElementById('zoomOut').onclick = () => applyZoom(userZoom - 0.3);
+    document.getElementById('zoomIn').onclick = () => applyZoom(userZoom + 0.25);
+    document.getElementById('zoomOut').onclick = () => applyZoom(userZoom - 0.25);
     document.getElementById('zoomReset').onclick = () => applyZoom(1.0);
 
-    scrollArea.addEventListener('wheel', (e) => {
+    // Bloqueia o zoom padrão do navegador e aplica o zoom suave sem mudar de página
+    window.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        const delta = e.deltaY < 0 ? 0.12 : -0.12;
         applyZoom(userZoom + delta);
       }
     }, { passive: false });
