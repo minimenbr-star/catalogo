@@ -12,23 +12,35 @@
       font-family: sans-serif; color: #fff; overflow: hidden;
     }
     #toolbar {
-      position: fixed; top: 0; left: 0; right: 0; height: 50px;
-      background: #181818; display: flex; align-items: center; justify-content: space-between;
-      padding: 0 12px; z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,0.5);
-      user-select: none;
+      position: fixed; top: 0; left: 0; right: 0; min-height: 50px;
+      background: #181818; display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 6px; padding: 6px 10px;
+      z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,0.5); user-select: none;
     }
-    .group { display: flex; align-items: center; gap: 6px; }
+    .group { display: flex; align-items: center; gap: 4px; }
     button {
-      background: #ff6600; color: #fff; border: none; padding: 6px 12px;
-      border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 14px;
+      background: #ff6600; color: #fff; border: none; padding: 5px 9px;
+      border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 13px;
       display: inline-flex; align-items: center; justify-content: center;
-      min-width: 34px;
+      min-width: 28px; height: 30px;
     }
     button:active { opacity: 0.8; }
+    button.sec { background: #383838; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    #search-box {
+      display: flex; align-items: center; background: #2b2b2b;
+      border: 1px solid #444; border-radius: 4px; padding: 0 4px; height: 30px;
+    }
+    #search-box:focus-within { border-color: #ff6600; }
+    #search-input {
+      background: transparent; border: none; color: #fff; outline: none;
+      font-size: 13px; width: 135px; padding: 0 6px;
+    }
+    #search-input::placeholder { color: #888; }
+    #search-count { font-size: 11px; color: #bbb; padding: 0 4px; white-space: nowrap; }
     #scroll-area {
       position: absolute; top: 50px; left: 0; right: 0; bottom: 0;
-      overflow: auto; -webkit-overflow-scrolling: touch;
-      padding: 12px 10px;
+      overflow: auto; -webkit-overflow-scrolling: touch; padding: 12px 10px;
     }
     #viewer-container {
       display: flex; flex-direction: column; align-items: center;
@@ -42,11 +54,25 @@
       display: block; width: 100% !important; height: 100% !important;
       image-rendering: -webkit-optimize-contrast;
     }
-    .annotationLayer { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
-    .annotationLayer section { position: absolute; }
+    .annotationLayer, .highlightLayer {
+      position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none;
+    }
+    .annotationLayer section { position: absolute; pointer-events: auto; }
     .annotationLayer a { display: block; width: 100%; height: 100%; cursor: pointer; }
-    #status { font-size: 13px; color: #eee; min-width: 65px; text-align: center; }
-    #zoom-level { font-size: 12px; color: #bbb; min-width: 42px; text-align: center; }
+    .highlight-box {
+      position: absolute; background: rgba(255, 215, 0, 0.45);
+      border: 1.5px solid #ff6600; border-radius: 2px;
+    }
+    .highlight-box.active {
+      background: rgba(255, 102, 0, 0.55); border-color: #ff0000;
+    }
+    #status { font-size: 12px; color: #eee; min-width: 56px; text-align: center; }
+    #zoom-level { font-size: 11px; color: #bbb; min-width: 36px; text-align: center; }
+
+    @media (max-width: 600px) {
+      #search-input { width: 105px; font-size: 12px; }
+      #scroll-area { top: 84px; }
+    }
   </style>
 </head>
 <body>
@@ -56,11 +82,23 @@
       <span id="status">Buscando...</span>
       <button id="next" title="Próxima Página">▶</button>
     </div>
+
+    <div class="group">
+      <div id="search-box">
+        <input type="text" id="search-input" placeholder="Buscar item/código..." autocomplete="off">
+        <span id="search-count"></span>
+        <button id="search-btn" title="Pesquisar" style="height:22px;padding:0 7px;font-size:12px;">🔍</button>
+      </div>
+      <button id="search-prev" class="sec" title="Resultado Anterior" disabled>▲</button>
+      <button id="search-next" class="sec" title="Próximo Resultado" disabled>▼</button>
+      <button id="search-clear" class="sec" title="Limpar Busca" style="display:none;">✕</button>
+    </div>
+
     <div class="group">
       <button id="zoomOut" title="Diminuir Zoom">−</button>
       <span id="zoom-level">100%</span>
       <button id="zoomIn" title="Aumentar Zoom">+</button>
-      <button id="zoomReset" title="Resetar Zoom" style="background:#444;font-size:12px;">1:1</button>
+      <button id="zoomReset" class="sec" title="Resetar Zoom" style="font-size:11px;">1:1</button>
     </div>
   </div>
 
@@ -83,10 +121,29 @@
     const MIN_ZOOM = 0.6;
     const MAX_ZOOM = 3.5;
 
+    // Cache de texto e resultados de busca
+    const textCache = {};
+    let searchMatches = []; // { pageNum, itemIndex }
+    let currentMatchIdx = -1;
+    let currentQuery = '';
+
+    const toolbar = document.getElementById('toolbar');
     const scrollArea = document.getElementById('scroll-area');
     const container = document.getElementById('viewer-container');
     const status = document.getElementById('status');
     const zoomLabel = document.getElementById('zoom-level');
+
+    const searchInput = document.getElementById('search-input');
+    const searchCount = document.getElementById('search-count');
+    const searchBtn = document.getElementById('search-btn');
+    const searchPrev = document.getElementById('search-prev');
+    const searchNext = document.getElementById('search-next');
+    const searchClear = document.getElementById('search-clear');
+
+    function adjustScrollTopOffset() {
+      scrollArea.style.top = toolbar.offsetHeight + 'px';
+    }
+    window.addEventListener('resize', adjustScrollTopOffset);
 
     function getBaseWidth() {
       const w = scrollArea.clientWidth || window.innerWidth || 360;
@@ -94,6 +151,7 @@
     }
 
     async function initCatalog() {
+      adjustScrollTopOffset();
       try {
         const query = encodeURIComponent(`'${FOLDER_ID}' in parents and mimeType='application/pdf' and trashed=false`);
         const listRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime desc&pageSize=1&fields=files(id,name)&key=${API_KEY}`);
@@ -118,13 +176,13 @@
 
         pdfDoc = await loadingTask.promise;
 
-        // Detecta a proporção real da página 1 antes de criar os blocos
         const firstPage = await pdfDoc.getPage(1);
         const vp1 = firstPage.getViewport({ scale: 1 });
         pageAspectRatio = vp1.height / vp1.width;
 
         status.textContent = '1 / ' + pdfDoc.numPages;
         buildPlaceholders();
+        adjustScrollTopOffset();
       } catch (err) {
         console.error(err);
         status.textContent = 'Erro';
@@ -197,6 +255,7 @@
         }).promise;
 
         await renderAnnotations(page, wrapper, displayWidth);
+        await renderHighlights(num, page, wrapper, displayWidth);
       } catch (e) {
         wrapper.dataset.rendered = '';
       }
@@ -240,6 +299,132 @@
       }
     }
 
+    // Normaliza texto (remove acentos e deixa minúsculo) para facilitar busca no celular
+    function normalizeText(str) {
+      return str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    async function getPageTextItems(pageNum) {
+      if (textCache[pageNum]) return textCache[pageNum];
+      const page = await pdfDoc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      textCache[pageNum] = textContent.items;
+      return textContent.items;
+    }
+
+    async function renderHighlights(pageNum, page, wrapper, displayWidth) {
+      const oldLayer = wrapper.querySelector('.highlightLayer');
+      if (oldLayer) oldLayer.remove();
+
+      if (!currentQuery || searchMatches.length === 0) return;
+      const pageMatches = searchMatches.filter(m => m.pageNum === pageNum);
+      if (pageMatches.length === 0) return;
+
+      const items = await getPageTextItems(pageNum);
+      const unscaledViewport = page.getViewport({ scale: 1 });
+      const scale = displayWidth / unscaledViewport.width;
+      const displayViewport = page.getViewport({ scale });
+
+      const hlLayer = document.createElement('div');
+      hlLayer.className = 'highlightLayer';
+      wrapper.appendChild(hlLayer);
+
+      const activeMatch = searchMatches[currentMatchIdx];
+
+      pageMatches.forEach(match => {
+        const item = items[match.itemIndex];
+        if (!item || !item.transform) return;
+
+        // Converte coordenadas do texto do PDF para pixels na tela
+        const tx = pdfjsLib.Util.transform(displayViewport.transform, item.transform);
+        const fontHeight = Math.hypot(tx[2], tx[3]);
+        const width = (item.width || 20) * scale;
+        const height = fontHeight * 1.25;
+        const left = tx[4];
+        const top = tx[5] - fontHeight;
+
+        const box = document.createElement('div');
+        box.className = 'highlight-box' + (activeMatch && activeMatch.pageNum === pageNum && activeMatch.itemIndex === match.itemIndex ? ' active' : '');
+        box.style.left = Math.max(0, left - 2) + 'px';
+        box.style.top = Math.max(0, top - 1) + 'px';
+        box.style.width = (width + 4) + 'px';
+        box.style.height = (height + 2) + 'px';
+        hlLayer.appendChild(box);
+      });
+    }
+
+    async function executeSearch() {
+      if (!pdfDoc) return;
+      const rawTerm = searchInput.value.trim();
+      if (!rawTerm) {
+        clearSearch();
+        return;
+      }
+
+      const normTerm = normalizeText(rawTerm);
+      currentQuery = normTerm;
+      searchMatches = [];
+      currentMatchIdx = -1;
+      searchCount.textContent = '...';
+      searchBtn.disabled = true;
+
+      for (let p = 1; p <= pdfDoc.numPages; p++) {
+        const items = await getPageTextItems(p);
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].str && normalizeText(items[i].str).includes(normTerm)) {
+            searchMatches.push({ pageNum: p, itemIndex: i });
+          }
+        }
+      }
+
+      searchBtn.disabled = false;
+      searchClear.style.display = 'inline-flex';
+
+      if (searchMatches.length === 0) {
+        searchCount.textContent = '0/0';
+        searchPrev.disabled = true;
+        searchNext.disabled = true;
+        refreshVisibleHighlights();
+        return;
+      }
+
+      searchPrev.disabled = false;
+      searchNext.disabled = false;
+      jumpToMatch(0);
+    }
+
+    async function jumpToMatch(index) {
+      if (searchMatches.length === 0) return;
+      currentMatchIdx = (index + searchMatches.length) % searchMatches.length;
+      searchCount.textContent = `${currentMatchIdx + 1}/${searchMatches.length}`;
+
+      const match = searchMatches[currentMatchIdx];
+      goToPage(match.pageNum);
+      await refreshVisibleHighlights();
+    }
+
+    async function refreshVisibleHighlights() {
+      const baseWidth = getBaseWidth();
+      const renderedWrappers = document.querySelectorAll('.page-wrapper[data-rendered="true"]');
+      for (const w of renderedWrappers) {
+        const pNum = parseInt(w.dataset.page);
+        const p = await pdfDoc.getPage(pNum);
+        await renderHighlights(pNum, p, w, baseWidth);
+      }
+    }
+
+    function clearSearch() {
+      searchInput.value = '';
+      currentQuery = '';
+      searchMatches = [];
+      currentMatchIdx = -1;
+      searchCount.textContent = '';
+      searchPrev.disabled = true;
+      searchNext.disabled = true;
+      searchClear.style.display = 'none';
+      document.querySelectorAll('.highlightLayer').forEach(el => el.remove());
+    }
+
     let zoomTimer = null;
 
     function applyZoom(newZoom) {
@@ -249,7 +434,6 @@
 
       isZooming = true;
       const pageEl = document.getElementById('page-' + currentPage);
-      // Calcula a posição relativa dentro da página atual antes de alterar o tamanho
       const offsetWithinPage = pageEl ? (scrollArea.scrollTop - pageEl.offsetTop) : 0;
       const relativeOffsetRatio = pageEl && pageEl.offsetHeight ? (offsetWithinPage / pageEl.offsetHeight) : 0;
 
@@ -257,14 +441,12 @@
       const newWidth = getBaseWidth();
       zoomLabel.textContent = Math.round(userZoom * 100) + '%';
 
-      // Redimensiona os blocos existentes sem destruir o DOM nem perder a página
       document.querySelectorAll('.page-wrapper').forEach(wrapper => {
         const ratio = parseFloat(wrapper.dataset.ratio) || pageAspectRatio;
         wrapper.style.width = newWidth + 'px';
         wrapper.style.height = Math.round(newWidth * ratio) + 'px';
       });
 
-      // Reposiciona exatamente no mesmo ponto da página em que o usuário estava
       if (pageEl) {
         scrollArea.scrollTop = pageEl.offsetTop + (pageEl.offsetHeight * relativeOffsetRatio);
         if (userZoom > 1) {
@@ -274,7 +456,6 @@
         }
       }
 
-      // Atualiza os links clicáveis após o usuário parar de mexer no zoom
       clearTimeout(zoomTimer);
       zoomTimer = setTimeout(async () => {
         const renderedWrappers = document.querySelectorAll('.page-wrapper[data-rendered="true"]');
@@ -282,6 +463,7 @@
           const pNum = parseInt(w.dataset.page);
           const p = await pdfDoc.getPage(pNum);
           await renderAnnotations(p, w, newWidth);
+          await renderHighlights(pNum, p, w, newWidth);
         }
         isZooming = false;
       }, 250);
@@ -297,13 +479,41 @@
       }
     }
 
+    // Eventos de navegação e zoom
     document.getElementById('prev').onclick = () => goToPage(currentPage - 1);
     document.getElementById('next').onclick = () => goToPage(currentPage + 1);
     document.getElementById('zoomIn').onclick = () => applyZoom(userZoom + 0.25);
     document.getElementById('zoomOut').onclick = () => applyZoom(userZoom - 0.25);
     document.getElementById('zoomReset').onclick = () => applyZoom(1.0);
 
-    // Bloqueia o zoom padrão do navegador e aplica o zoom suave sem mudar de página
+    // Eventos da busca
+    searchBtn.onclick = executeSearch;
+    searchPrev.onclick = () => jumpToMatch(currentMatchIdx - 1);
+    searchNext.onclick = () => jumpToMatch(currentMatchIdx + 1);
+    searchClear.onclick = clearSearch;
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (currentQuery === normalizeText(searchInput.value.trim()) && searchMatches.length > 0) {
+          jumpToMatch(e.shiftKey ? currentMatchIdx - 1 : currentMatchIdx + 1);
+        } else {
+          executeSearch();
+        }
+      } else if (e.key === 'Escape') {
+        clearSearch();
+      }
+    });
+
+    // Intercepta Ctrl+F para focar direto na barra de busca do catálogo
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchInput.focus();
+        searchInput.select();
+      }
+    });
+
+    // Zoom suave com Ctrl + Scroll no PC
     window.addEventListener('wheel', (e) => {
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
